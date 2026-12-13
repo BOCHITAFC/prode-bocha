@@ -10,6 +10,7 @@ const URLS: Record<string, string> = {
   mundial: 'https://www.promiedos.com.ar/league/fifa-world-cup/fjda',
   libertadores: 'https://www.promiedos.com.ar/league/libertadores/bac',
   sudamericana: 'https://www.promiedos.com.ar/league/conmebol-sudamericana/dij',
+  copa_argentina: 'https://www.promiedos.com.ar/league/copa-argentina/gea',
 }
 
 // Margen para aceptar que un partido de Promiedos es el mismo que uno de la base.
@@ -105,13 +106,18 @@ Deno.serve(async (req) => {
     // movido del 7/10 al 14/10, y antes con Estudiantes RC - San Lorenzo).
     // Las copas no entran acá: sus rondas ("Cuartos de Final") no tienen número y quedan con
     // jornada nula, así que siguen trayendo solo la ronda actual, como antes.
-    const roundsToFetch: any[] = competicion === 'mundial'
+    // La Copa Argentina va con todas las rondas, como el mundial: son solo 6 (32avos a final),
+    // reparten sus partidos a lo largo de todo el año y "latest" devuelve una mezcla de rondas
+    // distintas, así que pedir la ronda actual dejaría afuera casi todo el cuadro.
+    const todasLasRondas = competicion === 'mundial' || competicion === 'copa_argentina'
+
+    const roundsToFetch: any[] = todasLasRondas
       ? [...filtersWithKey]
       : (latestFilter ? [latestFilter] : filtersWithKey.slice(-1))
 
     if (roundsToFetch.length === 0) throw new Error('No hay fechas disponibles en este momento')
 
-    if (competicion !== 'mundial') {
+    if (!todasLasRondas) {
       const juegosActuales = await pedirRonda(roundsToFetch[0].key)
       const numeroDeRonda = (nombre: any) => {
         const n = parseInt(String(nombre || '').replace(/\D/g, ''))
@@ -211,7 +217,12 @@ Deno.serve(async (req) => {
         // Leer la fecha/ronda POR PARTIDO (no por lote) — un mismo fetch de "latest" puede mezclar
         // partidos de distintas fechas si hay reprogramados, y cada uno trae su propio stage_round_name
         const roundName: string = game.stage_round_name || round.name || 'Fecha'
-        const roundNum = parseInt(roundName.replace(/\D/g, '')) || null
+        // Una ronda eliminatoria no tiene número de fecha, aunque su nombre traiga dígitos:
+        // "32avos de final" daba jornada 32 y "16avos" daba 16. El índice único de partidos es
+        // (local, visitante, jornada) sin competición, así que un 16avos de Copa Argentina
+        // chocaba con la Fecha 16 de la Liga entre los mismos dos equipos.
+        const esElim = esEliminatorio(roundName)
+        const roundNum = esElim ? null : (parseInt(roundName.replace(/\D/g, '')) || null)
 
         const homeTeamName = game.teams?.[0]?.name
         const awayTeamName = game.teams?.[1]?.name
@@ -228,7 +239,6 @@ Deno.serve(async (req) => {
         // En la Liga, desde el repechaje en adelante se juega con TODOS los equipos: quedan pocos
         // partidos y conviene tenerlos completos, aunque ninguno de los dos esté habilitado.
         // En la fase regular, y en el resto de las competencias, sigue valiendo el filtro.
-        const esElim = esEliminatorio(roundName)
         const todosLosEquipos = competicion === 'liga' && esElim
 
         const localEnabled = localEq?.habilitado === true
@@ -402,6 +412,15 @@ const ALIASES: Record<string, string> = {
   'newells old boys': "newells old boys",
 }
 
+// Clubes cuyo nombre visible en Promiedos pisa al de OTRO club que ya está en la base.
+// Para estos se resuelve únicamente por url_name: si no hay match, se crea el equipo en vez de
+// caer al nombre. Estudiantes de Buenos Aires (Copa Argentina) figura como "Estudiantes" a secas
+// y enganchaba con Estudiantes de La Plata, que está habilitado, metiendo al prode un partido
+// del ascenso como si fuera del Pincha.
+const SOLO_POR_URL_NAME = new Set([
+  'estudiantes buenos aires',
+])
+
 function normNombre(s: string): string {
   return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
     .replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim()
@@ -414,9 +433,11 @@ function normNombre(s: string): string {
 function matchEquipo(team: any, equipos: any[]): any | null {
   const candidatos: string[] = []
   const urlName = typeof team === 'object' ? team?.url_name : null
-  if (urlName) candidatos.push(normNombre(String(urlName).replace(/-/g, ' ')))
+  const urlNorm = urlName ? normNombre(String(urlName).replace(/-/g, ' ')) : null
+  if (urlNorm) candidatos.push(urlNorm)
   const nombre = typeof team === 'object' ? team?.name : team
-  if (nombre) candidatos.push(normNombre(nombre))
+  // El nombre visible solo se usa como respaldo, y nunca para los clubes ambiguos.
+  if (nombre && !(urlNorm && SOLO_POR_URL_NAME.has(urlNorm))) candidatos.push(normNombre(nombre))
 
   for (const c of candidatos) {
     const target = ALIASES[c] || c

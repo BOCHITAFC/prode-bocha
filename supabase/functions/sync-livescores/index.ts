@@ -10,6 +10,7 @@ const URLS: Record<string, string> = {
   mundial: 'https://www.promiedos.com.ar/league/fifa-world-cup/fjda',
   libertadores: 'https://www.promiedos.com.ar/league/libertadores/bac',
   sudamericana: 'https://www.promiedos.com.ar/league/conmebol-sudamericana/dij',
+  copa_argentina: 'https://www.promiedos.com.ar/league/copa-argentina/gea',
 }
 
 // Promiedos → nombre canónico en BD (mismo diccionario que importar-fixture)
@@ -37,6 +38,13 @@ const ALIASES: Record<string, string> = {
   'newells old boys': "newells old boys",
 }
 
+// Clubes cuyo nombre visible en Promiedos pisa al de OTRO club que ya está en la base.
+// Para estos se resuelve únicamente por url_name: Estudiantes de Buenos Aires (Copa Argentina)
+// figura como "Estudiantes" a secas y enganchaba con Estudiantes de La Plata.
+const SOLO_POR_URL_NAME = new Set([
+  'estudiantes buenos aires',
+])
+
 // Margen para aceptar que un partido de Promiedos es el mismo que uno de la base.
 // Cubre reprogramaciones (días) sin llegar a confundir dos cruces de distintas fases (meses).
 const TOLERANCIA_DIAS = 21
@@ -62,9 +70,11 @@ function fechaDePromiedos(startTime: any): number | null {
 function matchEquipo(team: any, equipos: any[]): any | null {
   const candidatos: string[] = []
   const urlName = typeof team === 'object' ? team?.url_name : null
-  if (urlName) candidatos.push(norm(String(urlName).replace(/-/g, ' ')))
+  const urlNorm = urlName ? norm(String(urlName).replace(/-/g, ' ')) : null
+  if (urlNorm) candidatos.push(urlNorm)
   const nombre = typeof team === 'object' ? team?.name : team
-  if (nombre) candidatos.push(norm(nombre))
+  // El nombre visible solo se usa como respaldo, y nunca para los clubes ambiguos.
+  if (nombre && !(urlNorm && SOLO_POR_URL_NAME.has(urlNorm))) candidatos.push(norm(nombre))
 
   for (const c of candidatos) {
     const target = ALIASES[c] || c

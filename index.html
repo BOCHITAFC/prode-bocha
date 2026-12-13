@@ -6,7 +6,7 @@
 <meta name="description" content="BOCHA prode">
 <!-- Versión de la app. Es la única fuente: el JS la lee de acá y la compara contra la
      publicada para saber si hay que actualizar. SUBIR ESTE NÚMERO EN CADA CAMBIO. -->
-<meta name="prode-version" content="2026-12-13.6">
+<meta name="prode-version" content="2026-12-13.7">
 <title>BOCHA PRODE</title>
 <link rel="icon" type="image/svg+xml" href="BOCHA_PRODE_FAVICOM.svg">
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Barlow+Condensed:wght@300;400;500;600;700&family=Caveat:wght@500;700&display=swap" rel="stylesheet">
@@ -220,6 +220,7 @@ select option{background:#1a1a1a}
 .comp-badge.comp-mundial{color:var(--lime)}
 .comp-badge.comp-libertadores{color:#ffcc33}
 .comp-badge.comp-sudamericana{color:#ff8855}
+.comp-badge.comp-copa_argentina{color:#6cc8e1}
 .partido-card.anim-enter{opacity:0;transform:translateY(10px);animation:fadeInUp .35s ease forwards}
 .partido-card.en-juego{border-color:rgba(200,255,0,.35)}
 .partido-card.finalizado{cursor:pointer}
@@ -731,6 +732,7 @@ select option{background:#1a1a1a}
           <button class="a-tab" onclick="equiposTab('liga')" id="et-liga">Liga</button>
           <button class="a-tab" onclick="equiposTab('libertadores')" id="et-libertadores">Libertadores</button>
           <button class="a-tab" onclick="equiposTab('sudamericana')" id="et-sudamericana">Sudamericana</button>
+          <button class="a-tab" onclick="equiposTab('copa_argentina')" id="et-copa_argentina">Copa Argentina</button>
         </div>
         <div id="admin-equipos-grid"><div class="loading-txt">CARGANDO...</div></div>
       </div>
@@ -1017,6 +1019,7 @@ async function autoImportFixture() {
       fetch(fnUrl, { method: 'POST', headers, body: JSON.stringify({ competicion: 'liga' }) }),
       fetch(fnUrl, { method: 'POST', headers, body: JSON.stringify({ competicion: 'libertadores' }) }),
       fetch(fnUrl, { method: 'POST', headers, body: JSON.stringify({ competicion: 'sudamericana' }) }),
+      fetch(fnUrl, { method: 'POST', headers, body: JSON.stringify({ competicion: 'copa_argentina' }) }),
     ]);
     localStorage.setItem(KEY, String(ahora));
   } catch {}
@@ -1986,7 +1989,7 @@ function buildPartidoCard(p, prono, ctx) {
   const finalizadoAttr = p.estado === 'finalizado' ? '1' : '0';
   const localNombreAttr = h(p.local?.nombre || '').replace(/'/g, "\\'");
   const visNombreAttr = h(p.visitante?.nombre || '').replace(/'/g, "\\'");
-  const esCopaSeguida = ['liga', 'libertadores', 'sudamericana'].includes(p.competicion);
+  const esCopaSeguida = ['liga', 'libertadores', 'sudamericana', 'copa_argentina'].includes(p.competicion);
   const esEliminatorioAttr = p.es_eliminatorio ? '1' : '0';
   const esClickeable = p.estado === 'finalizado' || esCopaSeguida;
   const clickAttr = esClickeable
@@ -2548,8 +2551,8 @@ async function delPartido(id) {
 }
 
 // -- EQUIPOS --
-const COMP_LABELS = { liga:'Liga Profesional', mundial:'Mundial 2026', libertadores:'Copa Libertadores', sudamericana:'Copa Sudamericana' };
-const COMP_ORDER = ['mundial','liga','libertadores','sudamericana'];
+const COMP_LABELS = { liga:'Liga Profesional', mundial:'Mundial 2026', libertadores:'Copa Libertadores', sudamericana:'Copa Sudamericana', copa_argentina:'Copa Argentina' };
+const COMP_ORDER = ['mundial','liga','libertadores','sudamericana','copa_argentina'];
 let _equiposTab = 'mundial';
 
 function equiposTab(comp) {
@@ -2883,7 +2886,7 @@ async function syncLivescoresTodas() {
   btn.textContent = '⟳ Sincronizando...'; btn.disabled = true;
   try {
     const headers = { 'Authorization': `Bearer ${SB_KEY}`, 'Content-Type': 'application/json' };
-    const ligas = ['liga', 'libertadores', 'sudamericana'];
+    const ligas = ['liga', 'libertadores', 'sudamericana', 'copa_argentina'];
     const results = await Promise.all(ligas.map(liga =>
       fetch(`${SB_URL}/functions/v1/sync-livescores`, { method: 'POST', headers, body: JSON.stringify({ liga }) })
         .then(r => r.json()).catch(() => ({ ok: false }))
