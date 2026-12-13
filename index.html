@@ -6,7 +6,7 @@
 <meta name="description" content="BOCHA prode">
 <!-- Versión de la app. Es la única fuente: el JS la lee de acá y la compara contra la
      publicada para saber si hay que actualizar. SUBIR ESTE NÚMERO EN CADA CAMBIO. -->
-<meta name="prode-version" content="2026-12-13.5">
+<meta name="prode-version" content="2026-12-13.6">
 <title>BOCHA PRODE</title>
 <link rel="icon" type="image/svg+xml" href="BOCHA_PRODE_FAVICOM.svg">
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Barlow+Condensed:wght@300;400;500;600;700&family=Caveat:wght@500;700&display=swap" rel="stylesheet">
@@ -779,6 +779,26 @@ select option{background:#1a1a1a}
 <!-- LIGHTBOX: Imagen agrandada -->
 <div class="modal-overlay" id="modal-lightbox" onclick="closeModal('modal-lightbox')" style="background:rgba(0,0,0,.9)">
   <img id="lightbox-img" src="" alt="" style="max-width:90vw;max-height:90vh;border-radius:var(--r2);object-fit:contain">
+</div>
+
+<!-- MODAL: Finalizar edición (reemplaza el prompt del navegador) -->
+<div class="modal-overlay" id="modal-finalizar">
+  <div class="modal" style="max-width:440px;position:relative">
+    <button onclick="closeModal('modal-finalizar')" style="position:absolute;top:16px;right:16px;background:none;border:none;color:var(--muted);cursor:pointer;font-size:20px;line-height:1;padding:4px 8px" title="Cerrar">&times;</button>
+    <div class="modal-title">Finalizar edición</div>
+    <p style="font-size:13px;color:var(--text-dim);margin-bottom:18px">El líder se lleva el trofeo y todos los puntos vuelven a cero.</p>
+    <div class="field-group"><label>Nombre de la edición</label>
+      <input type="text" id="fin-nombre" placeholder="Clausura 2026" autocomplete="off">
+    </div>
+    <div id="fin-resumen" style="margin-top:16px"></div>
+    <div style="margin-top:16px;padding:11px 13px;background:var(--surface2);border-left:3px solid var(--danger);border-radius:var(--r2);font-size:12px;color:var(--text-dim);line-height:1.6">
+      Se borran todos los partidos y pronósticos, y los puntos vuelven a cero. No se puede deshacer.
+    </div>
+    <div class="modal-actions" style="margin-top:20px">
+      <button class="btn btn-primary" id="btn-fin-confirmar" onclick="confirmarFinalizarEdicion()">Finalizar edición</button>
+      <button class="btn btn-ghost" onclick="closeModal('modal-finalizar')">Cancelar</button>
+    </div>
+  </div>
 </div>
 
 <!-- MODAL: Felicitación al campeón de la edición -->
@@ -2774,11 +2794,39 @@ async function renderAdminEdiciones() {
 }
 
 async function finalizarEdicion() {
-  const nombre = prompt('Nombre de la edición (ej: "Clausura 2026"):');
-  if (!nombre || !nombre.trim()) return;
-  if (!confirm(`¿Cerrar "${nombre}"? Se va a otorgar el trofeo al líder y se reiniciarán todos los puntos.`)) return;
-  const { data, error } = await sb.rpc('finalizar_edicion', { p_nombre: nombre.trim() });
+  document.getElementById('fin-nombre').value = '';
+  document.getElementById('fin-resumen').innerHTML = '<div class="loading-txt">CARGANDO...</div>';
+  openModal('modal-finalizar');
+  setTimeout(() => document.getElementById('fin-nombre').focus(), 60);
+
+  // Mostrar quién quedaría campeón y último, para cerrar sabiendo qué se está cerrando.
+  const { data: tabla } = await sb.from('tabla_posiciones')
+    .select('alias, avatar_url, puntos_total, aciertos_exactos, aciertos_total')
+    .order('puntos_total', { ascending: false }).order('aciertos_exactos', { ascending: false });
+  const resumen = document.getElementById('fin-resumen');
+  if (!tabla?.length) { resumen.innerHTML = '<div style="font-size:12px;color:var(--muted)">Todavía no hay posiciones.</div>'; return; }
+
+  const primero = tabla[0], ultimo = tabla[tabla.length - 1];
+  const fila = (icono, j, detalle) => `
+    <div style="display:flex;align-items:center;gap:10px;padding:9px 11px;background:var(--surface2);border-radius:var(--r2);margin-bottom:6px">
+      <span style="font-size:17px">${icono}</span>
+      <span style="flex:1;font-weight:600;font-size:13px">${h(j.alias)}</span>
+      <span style="font-size:12px;color:var(--muted)">${detalle}</span>
+    </div>`;
+  resumen.innerHTML =
+    fila('🏆', primero, `${primero.puntos_total} pts · ${primero.aciertos_exactos} exactos · ${primero.aciertos_total} aciertos`) +
+    (tabla.length > 1 ? fila('💩', ultimo, `${ultimo.puntos_total} pts`) : '');
+}
+
+async function confirmarFinalizarEdicion() {
+  const nombre = document.getElementById('fin-nombre').value.trim();
+  if (!nombre) { toast('Poné un nombre para la edición', 'error'); document.getElementById('fin-nombre').focus(); return; }
+  const btn = document.getElementById('btn-fin-confirmar');
+  btn.disabled = true; btn.textContent = 'Finalizando...';
+  const { data, error } = await sb.rpc('finalizar_edicion', { p_nombre: nombre });
+  btn.disabled = false; btn.textContent = 'Finalizar edición';
   if (error) { toast('Error: ' + error.message, 'error'); return; }
+  closeModal('modal-finalizar');
   toast(`🏆 Campeón: ${data.campeon} con ${data.puntos} pts`, 'success');
   renderAdminEdiciones();
 }
