@@ -6,7 +6,7 @@
 <meta name="description" content="BOCHA prode">
 <!-- Versión de la app. Es la única fuente: el JS la lee de acá y la compara contra la
      publicada para saber si hay que actualizar. SUBIR ESTE NÚMERO EN CADA CAMBIO. -->
-<meta name="prode-version" content="2026-12-13.3">
+<meta name="prode-version" content="2026-12-13.5">
 <title>BOCHA PRODE</title>
 <link rel="icon" type="image/svg+xml" href="BOCHA_PRODE_FAVICOM.svg">
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Barlow+Condensed:wght@300;400;500;600;700&family=Caveat:wght@500;700&display=swap" rel="stylesheet">
@@ -889,16 +889,26 @@ let cUser = null, cProfile = null, currentAdminTab = 'partidos';
 // La versión vive en <meta name="prode-version"> y es la única fuente. Cada tanto se
 // vuelve a pedir el index publicado y, si la versión cambió, la pestaña se recarga sola.
 const APP_VERSION = document.querySelector('meta[name="prode-version"]')?.content || '?';
-const CHEQUEO_VERSION_MS = 10 * 60 * 1000;
-let _ultimoChequeoVersion = 0;
+const CHEQUEO_VERSION_MS = 2 * 60 * 1000;
+let _etagConocido = null;
+let _chequeando = false;
 
-async function chequearVersion() {
-  // No molestar más de una vez cada 2 minutos aunque cambien de pestaña seguido
-  if (Date.now() - _ultimoChequeoVersion < 2 * 60 * 1000) return;
-  _ultimoChequeoVersion = Date.now();
+// Mira si cambió el index publicado. El sondeo normal es un HEAD (solo cabeceras, no
+// baja los 226 KB del archivo); si la ETag cambió, ahí sí se baja para comparar la
+// versión de verdad, que es lo único que decide si hay que recargar.
+async function chequearVersion({ forzarLectura = false } = {}) {
+  if (_chequeando) return;
+  _chequeando = true;
   try {
-    const res = await fetch(`./index.html?v=${Date.now()}`, { cache: 'no-store' });
+    const url = `./index.html?v=${Date.now()}`;
+    if (!forzarLectura && _etagConocido) {
+      const head = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+      if (!head.ok) return;
+      if (head.headers.get('etag') === _etagConocido) return; // nada cambió
+    }
+    const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) return;
+    _etagConocido = res.headers.get('etag');
     const html = await res.text();
     const publicada = html.match(/name="prode-version"\s+content="([^"]+)"/)?.[1];
     if (!publicada || publicada === APP_VERSION) return;
@@ -910,13 +920,17 @@ async function chequearVersion() {
 
     flushPronosPendientes(); // que no se pierda un pronóstico a medio guardar
     setTimeout(() => location.reload(), 400);
-  } catch {}
+  } catch {} finally { _chequeando = false; }
 }
 
 function arrancarChequeoVersion() {
   console.log(`BOCHA PRODE · versión ${APP_VERSION}`);
+  // Un primer chequeo al toque: si la pestaña quedó abierta desde antes de un deploy,
+  // no tiene sentido esperar al primer intervalo para enterarse.
+  setTimeout(() => chequearVersion({ forzarLectura: true }), 4000);
   setInterval(() => { if (!document.hidden) chequearVersion(); }, CHEQUEO_VERSION_MS);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) chequearVersion(); });
+  window.addEventListener('focus', () => chequearVersion());
 }
 
 // ===== INIT =====
