@@ -4,6 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="description" content="BOCHA prode">
+<!-- Versión de la app. Es la única fuente: el JS la lee de acá y la compara contra la
+     publicada para saber si hay que actualizar. SUBIR ESTE NÚMERO EN CADA CAMBIO. -->
+<meta name="prode-version" content="2026-12-13.2">
 <title>BOCHA PRODE</title>
 <link rel="icon" type="image/svg+xml" href="BOCHA_PRODE_FAVICOM.svg">
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Barlow+Condensed:wght@300;400;500;600;700&family=Caveat:wght@500;700&display=swap" rel="stylesheet">
@@ -777,6 +780,24 @@ select option{background:#1a1a1a}
   <img id="lightbox-img" src="" alt="" style="max-width:90vw;max-height:90vh;border-radius:var(--r2);object-fit:contain">
 </div>
 
+<!-- MODAL: Felicitación al campeón de la edición -->
+<canvas id="confeti-canvas" style="position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2000;display:none"></canvas>
+<div class="modal-overlay" id="modal-campeon">
+  <div class="modal" style="max-width:420px;text-align:center;padding:32px 26px;position:relative;overflow:hidden">
+    <div id="campeon-brillo" style="position:absolute;inset:-40% -20% auto;height:220px;filter:blur(60px);opacity:.35;pointer-events:none"></div>
+    <div style="position:relative">
+      <div style="font-size:62px;line-height:1">🏆</div>
+      <div id="campeon-titulo" style="font-family:'Bebas Neue',sans-serif;font-size:30px;letter-spacing:.04em;margin-top:6px;color:var(--lime)"></div>
+      <div id="campeon-avatar-wrap" style="display:flex;justify-content:center;margin:16px 0 10px"></div>
+      <div id="campeon-alias" style="font-family:'Bebas Neue',sans-serif;font-size:26px;letter-spacing:.04em"></div>
+      <div id="campeon-edicion" style="font-size:13px;color:var(--text-dim);margin-top:10px;line-height:1.6"></div>
+      <div id="campeon-desglose" style="display:flex;justify-content:center;gap:18px;margin-top:14px"></div>
+      <div id="campeon-ultimo" style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border2);font-size:12px;color:var(--muted)"></div>
+      <button class="btn btn-primary" style="margin-top:22px;width:100%" onclick="cerrarFelicitacion()">Dale</button>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL: Bio jugador -->
 <div class="modal-overlay" id="modal-bio">
   <div class="modal bio-modal" style="position:relative">
@@ -863,8 +884,43 @@ const sbAnon = createClient(SB_URL, SB_KEY, { auth: { storageKey: 'prode-anon-tm
 
 let cUser = null, cProfile = null, currentAdminTab = 'partidos';
 
+// ===== VERSIÓN Y ACTUALIZACIÓN AUTOMÁTICA =====
+// La versión vive en <meta name="prode-version"> y es la única fuente. Cada tanto se
+// vuelve a pedir el index publicado y, si la versión cambió, la pestaña se recarga sola.
+const APP_VERSION = document.querySelector('meta[name="prode-version"]')?.content || '?';
+const CHEQUEO_VERSION_MS = 10 * 60 * 1000;
+let _ultimoChequeoVersion = 0;
+
+async function chequearVersion() {
+  // No molestar más de una vez cada 2 minutos aunque cambien de pestaña seguido
+  if (Date.now() - _ultimoChequeoVersion < 2 * 60 * 1000) return;
+  _ultimoChequeoVersion = Date.now();
+  try {
+    const res = await fetch(`./index.html?v=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const html = await res.text();
+    const publicada = html.match(/name="prode-version"\s+content="([^"]+)"/)?.[1];
+    if (!publicada || publicada === APP_VERSION) return;
+
+    // Guarda contra el bucle: si ya recargamos buscando esta versión y seguimos viendo
+    // la vieja (caché intermedia, por ejemplo), no recargar en loop.
+    if (sessionStorage.getItem('prode-recargado-a') === publicada) return;
+    sessionStorage.setItem('prode-recargado-a', publicada);
+
+    flushPronosPendientes(); // que no se pierda un pronóstico a medio guardar
+    setTimeout(() => location.reload(), 400);
+  } catch {}
+}
+
+function arrancarChequeoVersion() {
+  console.log(`BOCHA PRODE · versión ${APP_VERSION}`);
+  setInterval(() => { if (!document.hidden) chequearVersion(); }, CHEQUEO_VERSION_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) chequearVersion(); });
+}
+
 // ===== INIT =====
 async function init() {
+  arrancarChequeoVersion();
   const { data: { session } } = await sb.auth.getSession();
   if (session) { await loadProfile(session.user); }
   else showAuth();
@@ -880,6 +936,7 @@ async function loadProfile(user) {
   cProfile = data;
   if (cProfile?.suspendido) { showSuspendido(); return; }
   showApp();
+  chequearFelicitacionCampeon(); // sin await: no debe demorar la entrada a la app
 }
 
 function showSuspendido() {
@@ -1328,6 +1385,126 @@ async function removeGif() {
   renderPosiciones();
 }
 
+// ===== FELICITACIÓN AL CAMPEÓN =====
+// Al cerrarse una edición se crea una fila en `ediciones`. Cada jugador ve el cartel
+// una sola vez: al cerrarlo se guarda el id de esa edición en su perfil, así que no
+// vuelve a aparecer ni en otro dispositivo. No usa localStorage a propósito.
+let _edicionFestejada = null;
+
+async function chequearFelicitacionCampeon() {
+  if (!cUser || !cProfile) return;
+  const { data: ed } = await sb.from('ediciones')
+    .select('id, nombre, puntos, exactos, aciertos, puntos_ultimo, campeon_user_id, ultimo_user_id, campeon:profiles!campeon_user_id(alias, avatar_url, club:equipos!club_id(nombre, color1, color2)), ultimo:profiles!ultimo_user_id(alias)')
+    .order('id', { ascending: false }).limit(1).maybeSingle();
+  if (!ed || !ed.campeon) return;
+  if (cProfile.felicitacion_vista_id === ed.id) return;
+
+  _edicionFestejada = ed.id;
+  const esElCampeon = ed.campeon_user_id === cUser.id;
+  const club = ed.campeon.club || {};
+  const c1 = club.color1 || '#c6ff00';
+  const c2 = club.color2 || '#ffffff';
+
+  const av = ed.campeon.avatar_url
+    ? `<img src="${h(ed.campeon.avatar_url)}" alt="" style="width:86px;height:86px;border-radius:50%;object-fit:cover;border:3px solid ${c1}">`
+    : `<div style="width:86px;height:86px;border-radius:50%;background:var(--surface2);display:flex;align-items:center;justify-content:center;font-family:'Bebas Neue',sans-serif;font-size:30px;border:3px solid ${c1}">${h(ed.campeon.alias||'?').slice(0,2).toUpperCase()}</div>`;
+
+  document.getElementById('campeon-titulo').textContent = esElCampeon ? '¡Sos el campeón!' : '¡Tenemos campeón!';
+  document.getElementById('campeon-avatar-wrap').innerHTML = av;
+  document.getElementById('campeon-alias').textContent = ed.campeon.alias || '';
+  document.getElementById('campeon-edicion').innerHTML = esElCampeon
+    ? `Ganaste <b>${h(ed.nombre)}</b> con <b>${ed.puntos} puntos</b>.<br>La copa es tuya.`
+    : `${h(ed.campeon.alias)} ganó <b>${h(ed.nombre)}</b> con <b>${ed.puntos} puntos</b>.<br>La copa es suya.`;
+  document.getElementById('campeon-brillo').style.background = `radial-gradient(circle, ${c1}, transparent 70%)`;
+
+  // Desglose. Las ediciones viejas no lo tienen guardado (los pronósticos ya se
+  // habían borrado), así que cada dato aparece sólo si existe.
+  const dato = (valor, etiqueta) => valor == null ? '' : `
+    <div>
+      <div style="font-family:'Bebas Neue',sans-serif;font-size:22px;color:var(--lime);line-height:1">${valor}</div>
+      <div style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-top:2px">${etiqueta}</div>
+    </div>`;
+  document.getElementById('campeon-desglose').innerHTML =
+    dato(ed.puntos, 'Puntos') + dato(ed.exactos, 'Exactos') + dato(ed.aciertos, 'Aciertos');
+
+  // El último puesto, en chico abajo de todo.
+  const ultimoEsUsuario = ed.ultimo_user_id === cUser.id;
+  document.getElementById('campeon-ultimo').innerHTML = ed.ultimo
+    ? `<span style="font-size:15px;vertical-align:-1px">💩</span>
+       ${ultimoEsUsuario ? 'Último: <b>vos</b>' : `Último: <b>${h(ed.ultimo.alias)}</b>`}${ed.puntos_ultimo != null ? ` · ${ed.puntos_ultimo} pts` : ''}`
+    : '';
+
+  openModal('modal-campeon');
+  arrancarConfeti(c1, c2);
+}
+
+async function cerrarFelicitacion() {
+  cerrarConfeti();
+  closeModal('modal-campeon');
+  if (!_edicionFestejada || !cUser) return;
+  const id = _edicionFestejada;
+  _edicionFestejada = null;
+  // Se guarda primero en memoria para que no reaparezca aunque falle la escritura.
+  cProfile = { ...cProfile, felicitacion_vista_id: id };
+  await sb.from('profiles').update({ felicitacion_vista_id: id }).eq('id', cUser.id);
+}
+
+// Confeti en canvas, sin librerías: cae con los colores del club del campeón.
+let _confetiRaf = null;
+function arrancarConfeti(c1, c2) {
+  const cv = document.getElementById('confeti-canvas');
+  const ctx = cv.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const ancho = () => cv.clientWidth, alto = () => cv.clientHeight;
+  const redimensionar = () => { cv.width = ancho() * dpr; cv.height = alto() * dpr; ctx.setTransform(dpr,0,0,dpr,0,0); };
+  cv.style.display = 'block';
+  redimensionar();
+  window.addEventListener('resize', redimensionar);
+  cv._redimensionar = redimensionar;
+
+  const colores = [c1, c2, c1, c2, '#ffffff'];
+  const papelitos = Array.from({ length: 140 }, () => ({
+    x: Math.random() * ancho(),
+    y: Math.random() * -alto(),
+    w: 5 + Math.random() * 6,
+    h: 8 + Math.random() * 8,
+    vy: 1.1 + Math.random() * 2.4,
+    giro: Math.random() * Math.PI,
+    vGiro: (Math.random() - .5) * .18,
+    vaiven: .6 + Math.random() * 1.6,
+    fase: Math.random() * Math.PI * 2,
+    color: colores[(Math.random() * colores.length) | 0],
+  }));
+
+  const dibujar = () => {
+    ctx.clearRect(0, 0, ancho(), alto());
+    papelitos.forEach(p => {
+      p.y += p.vy;
+      p.fase += .03;
+      p.x += Math.sin(p.fase) * p.vaiven * .35;
+      p.giro += p.vGiro;
+      if (p.y > alto() + 20) { p.y = -20; p.x = Math.random() * ancho(); }
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.giro);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w/2, -p.h/2, p.w, p.h);
+      ctx.restore();
+    });
+    _confetiRaf = requestAnimationFrame(dibujar);
+  };
+  dibujar();
+}
+
+function cerrarConfeti() {
+  if (_confetiRaf) { cancelAnimationFrame(_confetiRaf); _confetiRaf = null; }
+  const cv = document.getElementById('confeti-canvas');
+  if (!cv) return;
+  if (cv._redimensionar) { window.removeEventListener('resize', cv._redimensionar); cv._redimensionar = null; }
+  cv.getContext('2d').clearRect(0, 0, cv.width, cv.height);
+  cv.style.display = 'none';
+}
+
 // ===== BIO JUGADOR =====
 async function openBioModal(userId) {
   const content = document.getElementById('bio-content');
@@ -1335,7 +1512,7 @@ async function openBioModal(userId) {
   openModal('modal-bio');
 
   const [{ data: profile }, { data: ediciones }, { data: pronos }, { data: cfgRows }, { data: bochas }] = await Promise.all([
-    sb.from('profiles').select('alias, avatar_url, gif_url, detalle').eq('id', userId).single(),
+    sb.from('profiles').select('alias, avatar_url, gif_url, detalle, club:equipos!club_id(nombre, escudo_url)').eq('id', userId).single(),
     sb.from('ediciones').select('nombre, campeon_user_id, ultimo_user_id').or(`campeon_user_id.eq.${userId},ultimo_user_id.eq.${userId}`),
     sb.from('pronosticos')
       .select('puntos, partido_id, partidos!inner(fecha_hora, estado, equipo_local_id, equipo_visitante_id, equipos_local:equipos!equipo_local_id(nombre), equipos_vis:equipos!equipo_visitante_id(nombre))')
@@ -1408,10 +1585,15 @@ async function openBioModal(userId) {
     ? `<div class="bio-cover" ${coverClick}><img src="${h(profile.gif_url)}" alt=""></div>`
     : `<div class="bio-cover empty"></div>`;
 
+  // Escudo del club del que es hincha, al lado del alias
+  const clubHtml = profile.club?.escudo_url
+    ? `<img src="${h(profile.club.escudo_url)}" alt="" title="${h(profile.club.nombre||'')}" style="width:20px;height:20px;object-fit:contain;vertical-align:-3px;margin-left:7px">`
+    : '';
+
   content.innerHTML = `
     ${coverHtml}
     <div class="bio-avatar-wrap"><div class="bio-avatar" ${avatarClick}>${avatarHtml}</div></div>
-    <div class="bio-alias">${h(profile.alias)}</div>
+    <div class="bio-alias">${h(profile.alias)}${clubHtml}</div>
     ${trofeosHtml ? `<div class="bio-trofeos">${trofeosHtml}</div>` : ''}
     ${bochasHtml}
     ${profile.detalle ? `<div class="bio-detalle">"${h(profile.detalle)}"</div>` : ''}
@@ -2129,16 +2311,30 @@ async function renderEdiciones() {
 async function renderPerfil() {
   const c = document.getElementById('perfil-cont');
   if (!cProfile) { c.innerHTML='<div class="loading-txt">CARGANDO...</div>'; return; }
-  const { nombre, apellido, alias, detalle, avatar_url } = cProfile;
+  const { nombre, apellido, alias, detalle, avatar_url, club_id } = cProfile;
   const av = avatar_url ? `<img src="${avatar_url}" alt="">` : h(alias||'?').slice(0,2).toUpperCase();
-  const [{ data: misTrofeos }, { data: misBochas }] = await Promise.all([
+  const [{ data: misTrofeos }, { data: misBochas }, { data: clubes }] = await Promise.all([
     sb.from('ediciones').select('nombre, puntos, fecha_finalizada')
       .eq('campeon_user_id', cUser.id).order('fecha_finalizada', { ascending: false }),
     // Si la tabla todavía no existe (falta sql/bochas_encontradas.sql), el error
     // se ignora y la sección simplemente no aparece.
     sb.from('bochas').select('encontrada').eq('user_id', cUser.id)
-      .order('encontrada', { ascending: false })
+      .order('encontrada', { ascending: false }),
+    // Clubes para elegir: los de la Liga, que son los que tienen escudo cargado.
+    sb.from('equipos').select('id,nombre,escudo_url').contains('competiciones', ['liga']).order('nombre')
   ]);
+
+  // Club del jugador: escudo grande junto al avatar + selector en el formulario.
+  const listaClubes = clubes || [];
+  const miClub = listaClubes.find(e => e.id === club_id) || null;
+  const clubHtml = miClub ? `
+    <div style="margin-top:14px;width:100%;display:flex;flex-direction:column;align-items:center;gap:6px">
+      <div style="font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)">Hincha de</div>
+      <img src="${h(miClub.escudo_url)}" alt="" style="width:46px;height:46px;object-fit:contain">
+      <div style="font-size:12px;font-weight:600">${h(miClub.nombre)}</div>
+    </div>` : '';
+  const opcionesClub = `<option value="">— Sin club —</option>` + listaClubes
+    .map(e => `<option value="${e.id}"${e.id === club_id ? ' selected' : ''}>${h(e.nombre)}</option>`).join('');
   const trofeosHtml = (misTrofeos||[]).length ? `
     <div style="margin-top:14px;width:100%">
       <div style="font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:8px;text-align:center">Trofeos</div>
@@ -2167,6 +2363,7 @@ async function renderPerfil() {
       <div class="avatar-big" onclick="document.getElementById('av-in').click()">${av}</div>
       <input type="file" id="av-in" accept="image/*" style="display:none" onchange="uploadAvatar(this)">
       <button class="btn btn-ghost btn-sm" onclick="document.getElementById('av-in').click()">Cambiar foto</button>
+      ${clubHtml}
       ${trofeosHtml}
       ${bochasHtml}
     </div>
@@ -2176,6 +2373,7 @@ async function renderPerfil() {
         <div class="field-group"><label>Apellido</label><input type="text" id="pf-apellido" value="${h(apellido)}" required></div>
       </div>
       <div class="field-group"><label>Alias</label><input type="text" id="pf-alias" value="${h(alias)}" required></div>
+      <div class="field-group"><label>Mi club</label><select id="pf-club">${opcionesClub}</select></div>
       <div class="field-group"><label>Sobre vos</label><textarea id="pf-detalle" rows="3" style="resize:none">${h(detalle||'')}</textarea></div>
       <button type="submit" class="btn btn-primary" style="align-self:start">Guardar cambios</button>
       <div class="divider"></div>
@@ -2188,9 +2386,19 @@ async function renderPerfil() {
 
 async function savePerfil(e) {
   e.preventDefault();
-  const { error } = await sb.from('profiles').update({ nombre:v('pf-nombre'), apellido:v('pf-apellido'), alias:v('pf-alias'), detalle:v('pf-detalle') }).eq('id',cUser.id);
+  const clubVal = document.getElementById('pf-club')?.value;
+  const cambios = {
+    nombre: v('pf-nombre'), apellido: v('pf-apellido'), alias: v('pf-alias'), detalle: v('pf-detalle'),
+    club_id: clubVal ? parseInt(clubVal) : null,
+  };
+  const { error } = await sb.from('profiles').update(cambios).eq('id',cUser.id);
   if (error) toast(error.message.includes('alias')?'Ese alias ya está en uso':error.message,'error');
-  else { cProfile = {...cProfile, nombre:v('pf-nombre'), apellido:v('pf-apellido'), alias:v('pf-alias'), detalle:v('pf-detalle')}; updateHdrAvatar(); toast('Perfil actualizado','success'); }
+  else {
+    cProfile = {...cProfile, ...cambios};
+    updateHdrAvatar();
+    renderPerfil(); // refresca el escudo del club junto al avatar
+    toast('Perfil actualizado','success');
+  }
 }
 
 async function changePw() {
